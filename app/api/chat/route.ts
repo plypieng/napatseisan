@@ -8,8 +8,33 @@ export const maxDuration = 30;
 export async function POST(req: Request) {
     const { messages } = await req.json();
 
+    const setItemsSchema = z.object({
+        items: z.array(z.object({
+            name: z.string(),
+            price: z.number(),
+            owners: z.array(z.string()).default([]),
+        })),
+    });
+
+    const updateItemSchema = z.object({
+        originalName: z.string().describe('The name of the item to find'),
+        updates: z.object({
+            name: z.string().optional(),
+            price: z.number().optional(),
+            owners: z.array(z.string()).optional(),
+        }),
+    });
+
+    const deleteItemSchema = z.object({
+        name: z.string(),
+    });
+
+    type SetItemsInput = z.infer<typeof setItemsSchema>;
+    type UpdateItemInput = z.infer<typeof updateItemSchema>;
+    type DeleteItemInput = z.infer<typeof deleteItemSchema>;
+
     const result = streamText({
-        // @ts-ignore
+        // @ts-expect-error - model string varies by SDK version
         model: openai('gpt-4o'),
         messages,
         system: `You are a helpful assistant for splitting Japanese supermarket bills. 
@@ -37,15 +62,8 @@ export async function POST(req: Request) {
         tools: {
             setItems: tool({
                 description: 'Set the list of items from a fresh receipt scan',
-                parameters: z.object({
-                    items: z.array(z.object({
-                        name: z.string(),
-                        price: z.number(),
-                        owners: z.array(z.string()).default([]),
-                    })),
-                }),
-                // @ts-ignore
-                execute: async ({ items }: { items: any[] }) => {
+                parameters: setItemsSchema,
+                execute: async ({ items }: SetItemsInput) => {
                     return {
                         items,
                         info: "Client should update state now"
@@ -54,32 +72,27 @@ export async function POST(req: Request) {
             }),
             updateItem: tool({
                 description: 'Update a specific item by name or fuzzy match',
-                parameters: z.object({
-                    originalName: z.string().describe('The name of the item to find'),
-                    updates: z.object({
-                        name: z.string().optional(),
-                        price: z.number().optional(),
-                        owners: z.array(z.string()).optional(),
-                    }),
-                }),
-                // @ts-ignore
-                execute: async ({ originalName, updates }: { originalName: string, updates: any }) => {
+                parameters: updateItemSchema,
+                execute: async ({ originalName, updates }: UpdateItemInput) => {
                     return { originalName, updates, action: 'update' };
                 },
             }),
             deleteItem: tool({
                 description: 'Delete an item by name',
-                parameters: z.object({
-                    name: z.string(),
-                }),
-                // @ts-ignore
-                execute: async ({ name }: { name: string }) => {
+                parameters: deleteItemSchema,
+                execute: async ({ name }: DeleteItemInput) => {
                     return { name, action: 'delete' };
                 },
             }),
         },
     });
 
-    // @ts-expect-error - Handling version mismatch for stream response
-    return result.toDataStreamResponse ? result.toDataStreamResponse() : (result as any).toTextStreamResponse();
+    const streamResult = result as {
+        toDataStreamResponse?: () => Response;
+        toTextStreamResponse?: () => Response;
+    };
+
+    return streamResult.toDataStreamResponse
+        ? streamResult.toDataStreamResponse()
+        : streamResult.toTextStreamResponse?.() ?? new Response();
 }
